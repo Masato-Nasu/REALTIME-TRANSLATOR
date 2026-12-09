@@ -1,0 +1,59 @@
+name: Verify BYOK Worker security update
+on:
+  push:
+    branches: ['security/byok-worker-deps-*']
+  pull_request:
+    branches: ['pwa-v0.1.1-fixed']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm audit --audit-level=high --ignore-scripts --registry=https://registry.npmjs.org
+      - run: npm run build
+      - run: node --check worker/index.js
+      - name: Test Worker BYOK behavior without OpenAI access
+        run: node --test tests/byok-worker.test.mjs
+      - name: Compare existing public asset bytes against previous source (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=$(mktemp -d)
+          trap 'rm -rf "$baseline"' EXIT
+          git -C "$baseline" init -q
+          git -C "$baseline" fetch --quiet --depth=1 https://github.com/Masato-Nasu/REALTIME-TRANSLATOR.git 234e7eebc1fb5b7e359c77a515b3475592a1dc78
+          git -C "$baseline" checkout --quiet --detach FETCH_HEAD
+          cd "$baseline"
+          if ! npm ci --ignore-scripts --no-audit --no-fund || ! npm run build; then
+            echo 'Baseline build unavailable; do not assume deployed version is identical.'
+            exit 0
+          fi
+          python3 - <<'PY'
+          import pathlib,re,urllib.request,hashlib
+          base='https://realtime-translator.1bitexist.workers.dev'
+          def get(path):
+              with urllib.request.urlopen(base+path,timeout=20) as r: return r.read()
+          try:
+              import json
+              cfg=json.loads(get('/api/config'))
+              if cfg.get('byok') is not True:
+                  print('Production BYOK configuration not verified.'); raise SystemExit(0)
+              local=pathlib.Path('dist/index.html').read_text()
+              live=get('/').decode()
+              assets=lambda s:set(re.findall(r'(?:src|href)="(/assets/[^"]+)"',s))
+              match=bool(assets(local)) and assets(local)==assets(live)
+              if match:
+                  match=all(get(p)==pathlib.Path('dist'+p).read_bytes() for p in assets(local))
+              print('BASELINE_PUBLIC_ASSET_MATCH='+str(match).lower())
+          except Exception:
+              print('Production comparison unavailable; do not deploy automatically.')
+          PY
