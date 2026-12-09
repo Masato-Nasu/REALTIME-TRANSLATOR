@@ -18,26 +18,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Resolve current manifest and compatible fixes without scripts
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-          status=0
-          npm audit fix --package-lock-only --ignore-scripts --no-fund --registry=https://registry.npmjs.org || status=$?
-          test "$status" -le 1
-          git diff --exit-code -- package.json
-      - name: Export proposed public lockfile
-        run: |
-          python3 - <<'PY'
-          import base64, hashlib
-          from pathlib import Path
-          b=Path('package-lock.json').read_bytes()
-          x=base64.b64encode(b).decode()
-          print('LOCK_SHA256 '+hashlib.sha256(b).hexdigest())
-          for i in range(0,len(x),1500): print('LOCK_CHUNK '+str(i//1500)+' '+x[i:i+1500])
-          print('LOCK_END '+str((len(x)+1499)//1500))
-          PY
       - name: Check build and server syntax without API access
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
