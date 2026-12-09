@@ -1,0 +1,28 @@
+name: Review compatible dependency security fixes
+on:
+  push:
+    branches:
+      - 'security/compatible-deps-*'
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check build and server syntax without API access
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          node --check server/index.js
+      - name: Audit residual vulnerabilities
+        if: always()
+        run: npm audit --audit-level=high --ignore-scripts --registry=https://registry.npmjs.org
