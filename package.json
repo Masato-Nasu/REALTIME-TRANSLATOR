@@ -20,8 +20,11 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.2",
+    "@vitejs/plugin-react": "6.0.2",
     "concurrently": "^9.0.1",
-    "vite": "^5.4.10"
+    "vite": "8.4.2"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }
