@@ -154,6 +154,8 @@ function App() {
 
       const sessionResponse = await fetch('/api/realtime/session', {
         method: 'POST',
+        redirect: 'error',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -263,6 +265,8 @@ function App() {
         'https://api.openai.com/v1/realtime/translations/calls',
         {
           method: 'POST',
+          redirect: 'error',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${session.clientSecret}`,
             'Content-Type': 'application/sdp',
