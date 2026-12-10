@@ -31,23 +31,49 @@ export default {
     }
 
     if (url.pathname === '/api/realtime/session' && request.method === 'POST') {
-      let body;
-
+      const origin = request.headers.get('Origin');
+      if ((origin !== null && origin !== url.origin) ||
+          request.headers.get('Sec-Fetch-Site') === 'cross-site') {
+        return json({ error: 'Invalid request origin.' }, { status: 403 });
+      }
+      if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return json({ error: 'Expected JSON.' }, { status: 415 });
+      }
+      const maxBytes = 8192;
+      if (Number(request.headers.get('Content-Length') || 0) > maxBytes) {
+        return json({ error: 'Request too large.' }, { status: 413 });
+      }
+      const reader = request.body?.getReader();
+      if (!reader) return json({ error: 'Invalid JSON body.' }, { status: 400 });
+      const bytes = new Uint8Array(maxBytes);
+      let size = 0, body;
       try {
-        body = await request.json();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (size + value.byteLength > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return json({ error: 'Request too large.' }, { status: 413 });
+          }
+          bytes.set(value, size);
+          size += value.byteLength;
+        }
+        body = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0,size)));
       } catch {
         return json({ error: 'Invalid JSON body.' }, { status: 400 });
+      } finally {
+        reader.releaseLock();
       }
-
-      const targetLanguage = body?.targetLanguage || 'en';
-      const apiKey = String(body?.apiKey || '').trim();
-
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'Invalid JSON body.' }, { status: 400 });
+      }
+      const targetLanguage = body.targetLanguage === undefined ? 'en' : body.targetLanguage;
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
       if (!['en', 'ja'].includes(targetLanguage)) {
         return json({ error: 'Unsupported target language.' }, { status: 400 });
       }
-
-      if (!apiKey) {
-        return json({ error: 'OpenAI API key is required.' }, { status: 400 });
+      if (!/^[\x21-\x7e]{1,1024}$/.test(apiKey)) {
+        return json({ error: 'A valid OpenAI API key is required.' }, { status: 400 });
       }
 
       try {
@@ -55,6 +81,8 @@ export default {
           'https://api.openai.com/v1/realtime/translations/client_secrets',
           {
             method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(20000),
             headers: {
               Authorization: `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
@@ -72,22 +100,19 @@ export default {
           }
         );
 
-        const data = await response.json();
-
         if (!response.ok) {
           return json(
             {
-              error:
-                data?.error?.message ||
-                'Failed to create the OpenAI realtime session.',
+              error: 'Failed to create the OpenAI realtime session.',
             },
-            { status: response.status }
+            { status: [400,401,403,429].includes(response.status) ? response.status : 502 }
           );
         }
 
-        const clientSecret = data?.value || null;
+        const data = await response.json();
+        const clientSecret = data?.value;
 
-        if (!clientSecret) {
+        if (typeof clientSecret !== 'string' || !clientSecret || clientSecret.length > 8192) {
           return json(
             { error: 'OpenAI did not return a client secret.' },
             { status: 502 }
@@ -95,13 +120,12 @@ export default {
         }
 
         return json({ clientSecret });
-      } catch (error) {
+      } catch {
         return json(
           {
             error: 'Failed to create the OpenAI realtime session.',
-            details: error?.message || 'Unknown error',
           },
-          { status: 500 }
+          { status: 502 }
         );
       }
     }
