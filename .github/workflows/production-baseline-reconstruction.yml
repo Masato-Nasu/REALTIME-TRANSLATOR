@@ -1,0 +1,65 @@
+name: Read-only production baseline reconstruction
+on:
+  push:
+    branches: ['security/production-baseline-reconstruction-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Reconstruct old build in temporary directory only
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=$(mktemp -d)
+          trap 'rm -rf "$baseline"' EXIT
+          git -C "$baseline" init -q
+          git -C "$baseline" fetch --quiet --depth=1 https://github.com/Masato-Nasu/REALTIME-TRANSLATOR.git 234e7eebc1fb5b7e359c77a515b3475592a1dc78
+          git -C "$baseline" checkout --quiet --detach FETCH_HEAD
+          cd "$baseline"
+          cp package-lock.json original-lock.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          const read=p=>JSON.parse(readFileSync(p,'utf8')).packages;
+          const a=read('original-lock.json'),b=read('package-lock.json');
+          const keys=Object.keys(a).filter(Boolean);
+          const changed=keys.filter(k=>!b[k]||['version','integrity','resolved'].some(f=>a[k][f]!==b[k][f]));
+          console.log('ORIGINAL_LOCK_ENTRIES_CHANGED='+changed.length);
+          console.log('NEW_LOCK_ENTRIES='+Object.keys(b).filter(k=>!(k in a)).length);
+          JS
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          npm run build
+          python3 - <<'PY'
+          import json, pathlib, re, urllib.request
+          base='https://realtime-translator.1bitexist.workers.dev'
+          def get(path):
+              with urllib.request.urlopen(base+path,timeout=20) as r:
+                  if not r.geturl().startswith(base+'/'):
+                      raise ValueError('unexpected public redirect')
+                  return r.read(8*1024*1024+1)
+          try:
+              config=json.loads(get('/api/config'))
+              print('PUBLIC_BYOK_ENABLED='+str(config.get('byok') is True).lower())
+              assets=lambda s:set(re.findall(r'(?:src|href)="(/assets/[A-Za-z0-9._/-]+)"',s))
+              local=assets(pathlib.Path('dist/index.html').read_text())
+              live=assets(get('/').decode())
+              match=bool(local) and local==live and all(get(p)==pathlib.Path('dist'+p).read_bytes() for p in sorted(local))
+              print('RECONSTRUCTED_PUBLIC_ASSET_MATCH='+str(match).lower())
+              for p in ['/sw.js','/manifest.webmanifest']:
+                  file=pathlib.Path('dist'+p)
+                  print(('PUBLIC_SW_MATCH=' if p=='/sw.js' else 'PUBLIC_MANIFEST_MATCH=')+str(file.is_file() and get(p)==file.read_bytes()).lower())
+              print('WORKER_SOURCE_MATCH=unverified')
+          except Exception:
+              print('PUBLIC_COMPARISON_UNAVAILABLE')
+              raise SystemExit(1)
+          PY
