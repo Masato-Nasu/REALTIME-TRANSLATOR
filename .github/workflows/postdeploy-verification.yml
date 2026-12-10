@@ -1,0 +1,63 @@
+name: Verify deployed translator security
+on:
+  push:
+    branches: ['security/postdeploy-verification-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test tests/byok-worker.test.mjs
+      - run: npm run build
+      - name: Verify public assets and harmless rejected requests without API keys
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, json, subprocess, tempfile
+          base='https://realtime-translator.1bitexist.workers.dev'
+          def request(path, headers=(), body=None):
+              with tempfile.TemporaryDirectory() as temp:
+                  out=pathlib.Path(temp)/'body'
+                  h=pathlib.Path(temp)/'headers'
+                  args=['curl','-sS','--max-time','15','--max-filesize','8388608','--proto','=https','-o',str(out),'-D',str(h),'-w','%{http_code}']
+                  for k,v in headers: args+=['-H',k+': '+v]
+                  if body is not None: args+=['--data-binary',body]
+                  p=subprocess.run(args+[base+path],capture_output=True,text=True,check=True)
+                  return int(p.stdout),out.read_bytes(),h.read_text().lower()
+          for path in ['/api/health','/api/config']:
+              status,raw,headers=request(path)
+              data=json.loads(raw)
+              assert status==200 and 'cache-control: no-store' in headers
+              assert data.get('mode')=='byok' if path.endswith('health') else data.get('byok') is True
+          status,root,_=request('/')
+          assert status==200
+          assets=lambda s:set(re.findall(r'(?:src|href)="(/assets/[A-Za-z0-9._/-]+)"',s))
+          local=assets(pathlib.Path('dist/index.html').read_text())
+          assert local and local==assets(root.decode())
+          for path in sorted(local|{'/sw.js','/manifest.webmanifest'}):
+              status,data,_=request(path)
+              assert status==200 and data==pathlib.Path('dist'+path).read_bytes()
+          print('PUBLIC_ASSETS_MATCH=true')
+          path='/api/realtime/session'
+          cases=[
+              ('cross_origin',[('Origin','https://example.invalid'),('Content-Type','application/json')],'{}',403),
+              ('wrong_content_type',[('Content-Type','text/plain')],'{}',415),
+              ('oversize',[('Content-Type','application/json')],json.dumps({'padding':'x'*8200}),413),
+              ('missing_key',[('Content-Type','application/json')],'{}',400),
+              ('invalid_json',[('Content-Type','application/json')],'{',400),
+          ]
+          for name,headers,body,want in cases:
+              status,_,response_headers=request(path,headers,body)
+              print(name+'='+str(status))
+              assert status==want and 'cache-control: no-store' in response_headers
+          print('POSTDEPLOY_SECURITY_CHECKS_PASSED')
+          PY
