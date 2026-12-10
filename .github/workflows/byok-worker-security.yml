@@ -23,6 +23,14 @@ jobs:
       - run: node --check worker/index.js
       - name: Test Worker BYOK behavior without OpenAI access
         run: node --test tests/byok-worker.test.mjs
+      - name: Test real Cloudflare runtime with production compatibility date
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/translator-runtime"
+          mkdir -p "$runtime"
+          npm install --prefix "$runtime" --ignore-scripts --no-audit --no-fund wrangler@4.172.1
+          WRANGLER_RUNTIME_PACKAGE="$runtime/node_modules/wrangler/package.json" node --test tests/cloudflare-worker.test.mjs
       - name: Compare existing public asset bytes against previous source (read only)
         shell: bash
         run: |
