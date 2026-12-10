@@ -40,26 +40,35 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           npm run build
           python3 - <<'PY'
-          import json, pathlib, re, urllib.request
+          import json, pathlib, re, subprocess, tempfile
           base='https://realtime-translator.1bitexist.workers.dev'
-          def get(path):
-              with urllib.request.urlopen(base+path,timeout=20) as r:
-                  if not r.geturl().startswith(base+'/'):
-                      raise ValueError('unexpected public redirect')
-                  return r.read(8*1024*1024+1)
+          def get(path,label):
+              with tempfile.TemporaryDirectory() as temp:
+                  file=pathlib.Path(temp)/'response'
+                  p=subprocess.run(['curl','--silent','--show-error','--max-time','20','--max-filesize','8388608','--proto','=https','--output',str(file),'--write-out','%{http_code}',base+path],capture_output=True,text=True)
+                  status=p.stdout.strip()
+                  print(label+'_HTTP_STATUS='+status if status.isdigit() else label+'_HTTP_STATUS=unavailable')
+                  if p.returncode or status!='200': return None
+                  return file.read_bytes()
+          cfg=get('/api/config','CONFIG')
           try:
-              config=json.loads(get('/api/config'))
-              print('PUBLIC_BYOK_ENABLED='+str(config.get('byok') is True).lower())
-              assets=lambda s:set(re.findall(r'(?:src|href)="(/assets/[A-Za-z0-9._/-]+)"',s))
-              local=assets(pathlib.Path('dist/index.html').read_text())
-              live=assets(get('/').decode())
-              match=bool(local) and local==live and all(get(p)==pathlib.Path('dist'+p).read_bytes() for p in sorted(local))
+              print('PUBLIC_BYOK_ENABLED='+str(json.loads(cfg).get('byok') is True).lower())
+          except (ValueError,TypeError,AttributeError):
+              print('PUBLIC_BYOK_ENABLED=unverified')
+          live=get('/','ROOT')
+          assets=lambda s:set(re.findall(r'(?:src|href)="(/assets/[A-Za-z0-9._/-]+)"',s))
+          local=assets(pathlib.Path('dist/index.html').read_text())
+          if live is None:
+              print('RECONSTRUCTED_PUBLIC_ASSET_MATCH=unverified')
+          else:
+              live_assets=assets(live.decode(errors='replace'))
+              match=bool(local) and local==live_assets and all(get(p,'ASSET')==pathlib.Path('dist'+p).read_bytes() for p in sorted(local))
               print('RECONSTRUCTED_PUBLIC_ASSET_MATCH='+str(match).lower())
-              for p in ['/sw.js','/manifest.webmanifest']:
-                  file=pathlib.Path('dist'+p)
-                  print(('PUBLIC_SW_MATCH=' if p=='/sw.js' else 'PUBLIC_MANIFEST_MATCH=')+str(file.is_file() and get(p)==file.read_bytes()).lower())
-              print('WORKER_SOURCE_MATCH=unverified')
-          except Exception:
-              print('PUBLIC_COMPARISON_UNAVAILABLE')
+          for p,label in [('/sw.js','SW'),('/manifest.webmanifest','MANIFEST')]:
+              file=pathlib.Path('dist'+p)
+              data=get(p,label)
+              print('PUBLIC_'+label+'_MATCH='+('unverified' if data is None else str(file.is_file() and data==file.read_bytes()).lower()))
+          print('WORKER_SOURCE_MATCH=unverified')
+          if live is None or cfg is None:
               raise SystemExit(1)
           PY
