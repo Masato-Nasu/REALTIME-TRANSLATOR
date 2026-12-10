@@ -72,3 +72,28 @@ jobs:
           if live is None or cfg is None:
               raise SystemExit(1)
           PY
+      - name: Reconstruct public Worker bundle without Cloudflare credentials
+        shell: bash
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git -C "$work" init -q
+          git -C "$work" fetch --quiet --depth=1 https://github.com/Masato-Nasu/REALTIME-TRANSLATOR.git 234e7eebc1fb5b7e359c77a515b3475592a1dc78
+          git -C "$work" checkout --quiet --detach FETCH_HEAD
+          cd "$work"
+          mkdir -p dist
+          printf '<html></html>' > dist/index.html
+          npx --yes wrangler@4.172.1 deploy --dry-run --outdir "$work/bundle"
+          python3 - <<'PY'
+          import hashlib,pathlib,re
+          files=list(pathlib.Path('bundle').rglob('*.js'))
+          if len(files)!=1: raise SystemExit('Expected exactly one JavaScript module')
+          data=files[0].read_bytes()
+          print('PUBLIC_LOCAL_BUNDLE_SHA256='+hashlib.sha256(data).hexdigest())
+          # Remove only a terminal source-map directive, not executable text.
+          stripped=re.sub(rb'(?m)^//[#@] sourceMappingURL=[^\r\n]*(?:\r?\n)?\Z',b'',data)
+          print('PUBLIC_LOCAL_BUNDLE_NO_MAP_SHA256='+hashlib.sha256(stripped).hexdigest())
+          PY
