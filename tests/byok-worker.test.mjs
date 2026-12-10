@@ -23,7 +23,7 @@ test('uses supplied key only for the fixed OpenAI translation endpoint',async()=
  globalThis.fetch=async(url,opts)=>{
   assert.equal(url,'https://api.openai.com/v1/realtime/translations/client_secrets');
   assert.equal(opts.headers.Authorization,'Bearer test-fixture');
-  assert.equal(opts.redirect,'error');
+  assert.equal(opts.redirect,'manual');
   assert.equal(JSON.parse(opts.body).session.audio.output.language,'ja');
   return Response.json({value:'fake-short-lived-secret'});
  };
@@ -69,5 +69,33 @@ test('upstream errors never echo submitted API keys or provider error bodies',as
   r=await worker.fetch(request());assert.equal(r.status,502);assert.doesNotMatch(await r.text(),/fixture-private-key/);
   globalThis.fetch=async()=>Response.json({value:{secret:'fixture'}});
   assert.equal((await worker.fetch(request())).status,502);
+ }finally{globalThis.fetch=saved}
+});
+
+test('redirect is refused and not followed, and its location is never exposed',async()=>{
+ const saved=globalThis.fetch;let called=0;
+ globalThis.fetch=async(url,opts)=>{
+  called++;assert.equal(opts.redirect,'manual');
+  return new Response(null,{status:302,headers:{Location:'https://example.invalid/fixture-private-key'}});
+ };
+ try{
+  const r=await worker.fetch(new Request(base+'/api/realtime/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:'fixture-private-key',targetLanguage:'ja'})}));
+  assert.equal(r.status,502);assert.equal(called,1);
+  assert.deepEqual(await r.json(),{error:'OpenAI returned an unexpected redirect.'});
+ }finally{globalThis.fetch=saved}
+});
+test('upstream status and timeout are useful without exposing provider data',async()=>{
+ const saved=globalThis.fetch;
+ const request=()=>new Request(base+'/api/realtime/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:'fixture-private-key'})});
+ try{
+  for(const status of [400,401,403,404,429,500]){
+   globalThis.fetch=async()=>Response.json({error:{message:'fixture-private-key'}},{status});
+   const r=await worker.fetch(request());
+   assert.equal(r.status,[400,401,403,429].includes(status)?status:502);
+   assert.deepEqual(await r.json(),{error:'OpenAI session creation failed (HTTP '+status+').'});
+  }
+  globalThis.fetch=async()=>{throw new DOMException('fixture-private-key','TimeoutError')};
+  const r=await worker.fetch(request());assert.equal(r.status,502);
+  assert.deepEqual(await r.json(),{error:'OpenAI session creation timed out.'});
  }finally{globalThis.fetch=saved}
 });

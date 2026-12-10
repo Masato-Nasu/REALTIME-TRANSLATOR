@@ -81,7 +81,9 @@ export default {
           'https://api.openai.com/v1/realtime/translations/client_secrets',
           {
             method: 'POST',
-            redirect: 'error',
+            // Older Workers compatibility dates do not support redirect: 'error'.
+            // Manual mode never forwards the Authorization header to a redirect.
+            redirect: 'manual',
             signal: AbortSignal.timeout(20000),
             headers: {
               Authorization: `Bearer ${apiKey}`,
@@ -100,10 +102,13 @@ export default {
           }
         );
 
+        if (response.status >= 300 && response.status < 400) {
+          return json({ error: 'OpenAI returned an unexpected redirect.' }, { status: 502 });
+        }
         if (!response.ok) {
           return json(
             {
-              error: 'Failed to create the OpenAI realtime session.',
+              error: `OpenAI session creation failed (HTTP ${response.status}).`,
             },
             { status: [400,401,403,429].includes(response.status) ? response.status : 502 }
           );
@@ -120,10 +125,11 @@ export default {
         }
 
         return json({ clientSecret });
-      } catch {
+      } catch (error) {
         return json(
           {
-            error: 'Failed to create the OpenAI realtime session.',
+            error: error?.name === 'TimeoutError' || error?.name === 'AbortError'
+              ? 'OpenAI session creation timed out.' : 'OpenAI session connection or response failed.',
           },
           { status: 502 }
         );
