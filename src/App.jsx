@@ -22,8 +22,15 @@ function App() {
   const dataChannelRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const startingRef = useRef(false);
+  const generationRef = useRef(0);
+  const requestRef = useRef(null);
 
   const releaseResources = () => {
+    ++generationRef.current;
+    requestRef.current?.abort();
+    requestRef.current = null;
+    if(dataChannelRef.current) dataChannelRef.current.onmessage = null;
+    if(peerConnectionRef.current){peerConnectionRef.current.ontrack = null;peerConnectionRef.current.onconnectionstatechange = null;}
     dataChannelRef.current?.close();
     dataChannelRef.current = null;
 
@@ -53,17 +60,24 @@ function App() {
     remoteAudio.autoplay = true;
     remoteAudioRef.current = remoteAudio;
 
+    const onHidden = () => { if(document.hidden && (startingRef.current || peerConnectionRef.current || mediaStreamRef.current)) stopSession(); };
+    const onPageHide = () => stopSession();
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
-      dataChannelRef.current?.close();
-      peerConnectionRef.current?.close();
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-      remoteAudio.pause();
-      remoteAudio.srcObject = null;
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
+      releaseResources();
+      startingRef.current = false;
     };
   }, []);
 
   const startSession = async (requestedDirection = direction) => {
-    if (startingRef.current) return;
+    if (startingRef.current || peerConnectionRef.current || document.hidden) return;
+    if (!window.confirm('翻訳中のマイク音声をOpenAIへ送信します。開始しますか？')) return;
+    const generation = ++generationRef.current;
+    const controller = requestRef.current = new AbortController();
+    const current = () => generationRef.current === generation && !document.hidden;
 
     startingRef.current = true;
     setIsStarting(true);
@@ -77,7 +91,7 @@ function App() {
         requestedDirection === 'ja-en' ? 'en' : 'ja';
 
       const sessionResponse = await fetch('/api/realtime/session', {
-        method: 'POST',
+        method: 'POST', signal: controller.signal, redirect:'error', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -87,12 +101,14 @@ function App() {
       });
 
       const session = await sessionResponse.json();
+      if (!current()) return;
 
       if (!sessionResponse.ok || !session.clientSecret) {
         throw new Error(session.error || '翻訳セッションを作成できませんでした。');
       }
 
       const sourceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!current()) { sourceStream.getTracks().forEach(track => track.stop()); return; }
       mediaStreamRef.current = sourceStream;
 
       const peerConnection = new RTCPeerConnection();
@@ -100,12 +116,13 @@ function App() {
       peerConnection.addTrack(sourceStream.getAudioTracks()[0], sourceStream);
 
       peerConnection.ontrack = ({ streams }) => {
-        if (remoteAudioRef.current) {
+        if (current() && remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = streams[0];
         }
       };
 
       peerConnection.onconnectionstatechange = () => {
+        if (!current()) return;
         if (peerConnection.connectionState === 'connected') {
           startingRef.current = false;
           setIsStarting(false);
@@ -133,6 +150,7 @@ function App() {
       dataChannelRef.current = dataChannel;
 
       dataChannel.onmessage = ({ data }) => {
+        if (!current()) return;
         try {
           const event = JSON.parse(data);
 
@@ -145,10 +163,12 @@ function App() {
       };
 
       const offer = await peerConnection.createOffer();
+      if (!current()) return;
       await peerConnection.setLocalDescription(offer);
+      if (!current()) return;
 
       const sdpResponse = await fetch('https://api.openai.com/v1/realtime/translations/calls', {
-        method: 'POST',
+        method: 'POST', signal: controller.signal, redirect:'error', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
         headers: {
           Authorization: `Bearer ${session.clientSecret}`,
           'Content-Type': 'application/sdp',
@@ -156,15 +176,16 @@ function App() {
         body: offer.sdp,
       });
 
+      if (!current()) return;
       if (!sdpResponse.ok) {
         throw new Error(`OpenAI WebRTC接続に失敗しました（${sdpResponse.status}）。`);
       }
 
-      await peerConnection.setRemoteDescription({
-        type: 'answer',
-        sdp: await sdpResponse.text(),
-      });
+      const answer = await sdpResponse.text();
+      if (!current()) return;
+      await peerConnection.setRemoteDescription({type: 'answer', sdp: answer});
     } catch (error) {
+      if (!current()) return;
       releaseResources();
       startingRef.current = false;
       setIsStarting(false);
@@ -176,7 +197,7 @@ function App() {
   };
 
   const handleStartStop = () => {
-    if (isActive) {
+    if (isActive || startingRef.current) {
       stopSession();
       return;
     }
@@ -213,10 +234,7 @@ function App() {
     setSubtitleText('');
 
     if (isActive) {
-      releaseResources();
-      startingRef.current = false;
-      setIsActive(false);
-
+      stopSession();
       await startSession(nextDirection);
     }
   };
@@ -271,9 +289,8 @@ function App() {
           className="primary"
           onPointerUp={handleStartStop}
           onClick={handleStartStopClick}
-          disabled={isStarting}
         >
-          {isActive ? 'STOP' : isStarting ? 'STARTING...' : 'START'}
+          {isActive ? 'STOP' : isStarting ? 'CANCEL' : 'START'}
         </button>
       </footer>
 

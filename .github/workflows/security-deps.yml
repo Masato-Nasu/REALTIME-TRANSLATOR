@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: node --test tests/microphone-security.test.mjs
       - name: Check build and server syntax without API access
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
